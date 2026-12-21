@@ -52,7 +52,7 @@ args = ["audit"]
 
 [tasks."test:deny"]
 description = "Check dependency advisories, licenses, bans, and sources"
-install_crate = { crate_name = "cargo-deny", binary = "cargo-deny", test_arg = "--version", version = "0.19.6" }
+install_crate = { crate_name = "cargo-deny", binary = "cargo-deny", test_arg = "--version", version = "0.22.3" }
 command = "cargo"
 args = ["deny", "check"]
 
@@ -64,18 +64,18 @@ args = ["vet", "--locked"]
 
 [tasks."test:typos"]
 description = "Check for typos across the codebase"
-install_crate = { crate_name = "typos-cli", binary = "typos", test_arg = "--version", version = "1.42.3" }
+install_crate = { crate_name = "typos-cli", binary = "typos", test_arg = "--version", version = "1.53.0" }
 command = "typos"
 
 [tasks."test:machete"]
 description = "Check for unused Cargo dependencies"
-install_crate = { crate_name = "cargo-machete", binary = "cargo-machete", test_arg = "--version", version = "0.9.1" }
+install_crate = { crate_name = "cargo-machete", binary = "cargo-machete", test_arg = "--version", version = "0.10.1" }
 command = "cargo"
 args = ["machete"]
 
 [tasks."test:coverage"]
 description = "Run tests with coverage instrumentation"
-install_crate = { crate_name = "cargo-llvm-cov", binary = "cargo-llvm-cov", test_arg = "--version", version = "0.6.21" }
+install_crate = { crate_name = "cargo-llvm-cov", binary = "cargo-llvm-cov", test_arg = "--version", version = "0.9.4" }
 command = "cargo"
 args = ["llvm-cov", "--all-features", "--locked"]
 

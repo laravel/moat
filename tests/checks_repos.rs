@@ -498,6 +498,86 @@ async fn repo_context_fetch_plan_gated_private_repo_marks_scan_and_push_plan_gat
     assert!(matches!(r.dependabot_alerts, FeatureState::Enabled));
 }
 
+// Regression for #33: a private repo whose plan doesn't offer secret scanning
+// (user-owned, on Pro — so branch protection *is* readable) comes back with
+// `security_and_analysis: null`. That must read as plan-gated, not as a
+// missing token scope that drops the whole repo from the audit.
+#[tokio::test]
+async fn repo_context_fetch_private_repo_without_security_and_analysis_is_plan_gated() {
+    let client = happy_path_client().with_json(
+        "/repos/acme/demo",
+        json!({ "name": "demo", "private": true, "security_and_analysis": null }),
+    );
+
+    let r = RepoContext::fetch(
+        &client,
+        "acme",
+        listing(Some("main"), None),
+        FilePresence::Absent,
+    )
+    .await
+    .expect("repo must stay in scope");
+
+    assert!(matches!(
+        &r.branch_protections.branches[..],
+        [(_, BranchProtectionState::Protected { .. })]
+    ));
+    assert!(matches!(r.secret_scanning, FeatureState::PlanGated));
+    assert!(matches!(r.push_protection, FeatureState::PlanGated));
+    assert_eq!(secret_scanning::repo_check(&r).status, Status::Skipped);
+    assert_eq!(push_protection::repo_check(&r).status, Status::Skipped);
+    // Checks that don't depend on secret scanning are still evaluated.
+    assert_eq!(signed_commits::repo_check(&r).status, Status::Pass);
+    assert_eq!(workflow_token::repo_check(&r).status, Status::Pass);
+}
+
+#[tokio::test]
+async fn repo_context_fetch_private_repo_with_partial_security_and_analysis_is_plan_gated() {
+    let client = happy_path_client();
+    let sa = SecurityAndAnalysis {
+        secret_scanning: None,
+        secret_scanning_push_protection: None,
+    };
+
+    let r = RepoContext::fetch(
+        &client,
+        "acme",
+        listing(Some("main"), Some(sa)),
+        FilePresence::Absent,
+    )
+    .await
+    .unwrap();
+
+    assert!(matches!(r.secret_scanning, FeatureState::PlanGated));
+    assert!(matches!(r.push_protection, FeatureState::PlanGated));
+}
+
+// Secret scanning is free on public repos and always reported to an admin, so
+// a missing field there still means the token can't see it.
+#[tokio::test]
+async fn repo_context_fetch_public_repo_without_security_and_analysis_bails() {
+    let client = happy_path_client()
+        .with_json(
+            "/repos/acme/demo",
+            json!({ "name": "demo", "security_and_analysis": null }),
+        )
+        .with_json(
+            "/repos/acme/demo/private-vulnerability-reporting",
+            json!({ "enabled": true }),
+        );
+    let mut l = listing(Some("main"), None);
+    l.private = false;
+
+    let err = RepoContext::fetch(&client, "acme", l, FilePresence::Absent)
+        .await
+        .err()
+        .expect("expected a permission error");
+    assert!(
+        err.to_string()
+            .contains("missing permission to read secret scanning")
+    );
+}
+
 #[tokio::test]
 async fn repo_context_fetch_forks_are_rejected() {
     let client = FakeGitHubClient::new();

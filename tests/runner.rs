@@ -401,3 +401,122 @@ async fn user_account_repo_checks_with_empty_listing() {
         .unwrap();
     assert!(contexts.is_empty());
 }
+
+/// `stub_org`, with the repo listing swapped for one that omits
+/// `security_and_analysis` (as GitHub does for a private repo whose plan has
+/// no secret scanning).
+fn stub_without_security_and_analysis(org: &str, private: bool) -> FakeGitHubClient {
+    stub_org(org).with_paginated(
+        format!("/orgs/{org}/repos?type=all"),
+        vec![json!({
+            "name": "demo",
+            "archived": false,
+            "fork": false,
+            "private": private,
+            "default_branch": "main"
+        })],
+    )
+}
+
+// Regression for #33: the repo stays in scope, only the secret-scanning checks
+// skip, and the rest of the audit still produces verdicts.
+#[tokio::test]
+async fn private_repo_without_secret_scanning_keeps_other_checks_in_scope() {
+    let client = stub_without_security_and_analysis("acme", true);
+    let contexts = runner::fetch_repo_contexts(&client, "acme", AccountKind::Organization)
+        .await
+        .unwrap();
+    assert_eq!(contexts.len(), 1);
+
+    let ctx = runner::CheckContext {
+        org: None,
+        repos: &contexts,
+    };
+    let results = runner::run_checks(&ctx);
+    let status_of = |id: &str| {
+        results
+            .iter()
+            .find(|r| r.check.id == id)
+            .unwrap_or_else(|| panic!("no result for {id}"))
+            .status
+    };
+    assert_eq!(
+        status_of("repositories_secret_scanning_is_enabled"),
+        Status::Skipped
+    );
+    assert_eq!(
+        status_of("repositories_secret_push_protection_is_enabled"),
+        Status::Skipped
+    );
+    assert_eq!(status_of("repositories_commits_are_signed"), Status::Pass);
+    assert!(
+        results
+            .iter()
+            .all(|r| r.skip_reason != Some("No repositories in scope to evaluate."))
+    );
+}
+
+// A single repo that can't be read fails the run instead of producing a
+// report where every check skipped.
+#[tokio::test]
+async fn single_repo_that_cannot_be_read_fails_the_run() {
+    let client = stub_without_security_and_analysis("acme", false);
+    let listing = runner::list_repos(
+        &client,
+        "acme",
+        AccountKind::Organization,
+        runner::VisibilityFilter::All,
+    )
+    .await
+    .unwrap()
+    .remove(0);
+
+    let err = runner::fetch_single_repo_context(&client, "acme", listing)
+        .await
+        .err()
+        .expect("expected the run to fail");
+    assert!(
+        err.to_string()
+            .contains("missing permission to read secret scanning for `acme/demo`")
+    );
+}
+
+#[tokio::test]
+async fn account_run_fails_when_no_repository_can_be_read() {
+    let repo = |name: &str| json!({ "name": name, "archived": false, "fork": false });
+    let client = stub_org("acme")
+        .with_paginated("/orgs/acme/repos?type=all", vec![repo("one"), repo("two")]);
+
+    let err = runner::fetch_repo_contexts(&client, "acme", AccountKind::Organization)
+        .await
+        .err()
+        .expect("expected the run to fail");
+    let message = err.to_string();
+    assert!(message.contains("None of the 2 repositories could be audited"));
+    assert!(message.contains("`acme/one`"));
+    assert!(message.contains("`acme/two`"));
+}
+
+// One unreadable repo among readable ones is still only a warning.
+#[tokio::test]
+async fn account_run_continues_when_some_repositories_can_be_read() {
+    let client = stub_org("acme");
+    let mut listings = runner::list_repos(
+        &client,
+        "acme",
+        AccountKind::Organization,
+        runner::VisibilityFilter::All,
+    )
+    .await
+    .unwrap();
+    let mut broken = listings[0].clone();
+    broken.name = "broken".into();
+    broken.security_and_analysis = None;
+    listings.push(broken);
+
+    let contexts = runner::fetch_repo_contexts_from(&client, "acme", listings)
+        .await
+        .unwrap();
+    let names: Vec<&str> = contexts.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, vec!["demo"]);
+}

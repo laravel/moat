@@ -377,7 +377,7 @@ impl RepoContext {
         // List endpoints (`/users/{user}/repos`, `/orgs/{org}/repos`) sometimes
         // omit `security_and_analysis` — it only reliably appears on the repo
         // detail endpoint. Hydrate from the detail endpoint when missing so
-        // pick_feature doesn't misreport "missing permission".
+        // pick_feature sees the real state of a public repo.
         if repo.security_and_analysis.is_none() {
             repo.security_and_analysis =
                 hydrate_security_and_analysis(client, org, &repo.name).await?;
@@ -846,20 +846,23 @@ fn pick_feature(
     resource: &str,
     org: &str,
 ) -> Result<FeatureState> {
-    let Some(sa) = &repo.security_and_analysis else {
-        return if plan_gated {
-            Ok(FeatureState::PlanGated)
-        } else {
-            Err(permission_error(resource, org, Some(&repo.name)))
-        };
-    };
-    Ok(match pick(sa) {
-        Some(f) if f.status == "enabled" => FeatureState::Enabled,
-        Some(_) if plan_gated => FeatureState::PlanGated,
-        Some(_) => FeatureState::Disabled,
-        None if plan_gated => FeatureState::PlanGated,
-        None => return Err(permission_error(resource, org, Some(&repo.name))),
-    })
+    let status = repo
+        .security_and_analysis
+        .as_ref()
+        .and_then(|sa| pick(sa).as_ref());
+    match status {
+        Some(f) if f.status == "enabled" => Ok(FeatureState::Enabled),
+        Some(_) if plan_gated => Ok(FeatureState::PlanGated),
+        Some(_) => Ok(FeatureState::Disabled),
+        // GitHub omits the feature (or all of `security_and_analysis`) for a
+        // private repo whose plan doesn't offer it — e.g. secret scanning on a
+        // user-owned private repo, where the alerts endpoint answers 404
+        // "Secret scanning is disabled on this repository". That is the plan,
+        // not the token: no scope makes the field appear, so don't send the
+        // operator chasing one and don't drop the repo from the audit.
+        None if repo.private => Ok(FeatureState::PlanGated),
+        None => Err(permission_error(resource, org, Some(&repo.name))),
+    }
 }
 
 #[derive(Deserialize)]

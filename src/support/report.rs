@@ -24,7 +24,11 @@ pub struct Summary {
     pub failed: usize,
     pub warned: usize,
     pub skipped: usize,
+    /// `0` when `evaluated` is false.
     pub percent_hardened: u32,
+    /// False when no check produced a verdict (no results, or every check
+    /// skipped) — the run verified nothing, so there is no posture to score.
+    pub evaluated: bool,
 }
 
 #[derive(Serialize)]
@@ -49,6 +53,20 @@ pub struct AffectedRepo {
     pub release_branches: Vec<String>,
 }
 
+/// Shown in place of the percentage when no check produced a verdict.
+pub const NOTHING_EVALUATED: &str = "No checks evaluated";
+
+/// Share of checks that are not open findings, or `None` when no check
+/// produced a verdict (no results, or every check skipped). Skipped checks
+/// count as hardened next to real verdicts, but a run made only of skips
+/// verified nothing and must not be scored as a pass.
+pub fn percent_hardened(passed: usize, skipped: usize, total: usize) -> Option<u32> {
+    if total == skipped {
+        return None;
+    }
+    Some((((passed + skipped) * 100) / total) as u32)
+}
+
 impl Report {
     pub fn from_results(account: &str, account_kind: &str, results: &[CheckResult]) -> Self {
         let total = results.len();
@@ -59,11 +77,7 @@ impl Report {
             .iter()
             .filter(|r| r.status == Status::Skipped)
             .count();
-        let percent_hardened = if total == 0 {
-            100
-        } else {
-            (((passed + skipped) * 100) / total) as u32
-        };
+        let hardened = percent_hardened(passed, skipped, total);
 
         let checks = results
             .iter()
@@ -104,7 +118,8 @@ impl Report {
                 failed,
                 warned,
                 skipped,
-                percent_hardened,
+                percent_hardened: hardened.unwrap_or(0),
+                evaluated: hardened.is_some(),
             },
             checks,
         }
@@ -128,7 +143,11 @@ impl Report {
         ));
 
         let s = &self.summary;
-        out.push_str(&format!("**{}% hardened**\n\n", s.percent_hardened));
+        if s.evaluated {
+            out.push_str(&format!("**{}% hardened**\n\n", s.percent_hardened));
+        } else {
+            out.push_str(&format!("**{NOTHING_EVALUATED}**\n\n"));
+        }
         out.push_str(&format!(
             "- {} passed\n- {} failed\n- {} warnings\n- {} skipped\n- {} total\n\n",
             s.passed, s.failed, s.warned, s.skipped, s.total
@@ -263,10 +282,35 @@ mod tests {
     }
 
     #[test]
-    fn empty_results_are_fully_hardened() {
+    fn empty_results_are_not_scored_as_hardened() {
         let r = Report::from_results("acme", "user", &[]);
         assert_eq!(r.summary.total, 0);
-        assert_eq!(r.summary.percent_hardened, 100);
+        assert_eq!(r.summary.percent_hardened, 0);
+        assert!(!r.summary.evaluated);
+        assert!(r.to_markdown().contains("**No checks evaluated**"));
+    }
+
+    #[test]
+    fn all_skipped_results_are_not_scored_as_hardened() {
+        let mut results = sample_results();
+        for r in &mut results {
+            r.status = Status::Skipped;
+        }
+        let r = Report::from_results("acme", "repository", &results);
+        assert_eq!(r.summary.skipped, 2);
+        assert_eq!(r.summary.percent_hardened, 0);
+        assert!(!r.summary.evaluated);
+        let md = r.to_markdown();
+        assert!(md.contains("**No checks evaluated**"));
+        assert!(!md.contains("% hardened"));
+    }
+
+    #[test]
+    fn skipped_checks_count_as_hardened_next_to_real_verdicts() {
+        assert_eq!(percent_hardened(1, 1, 2), Some(100));
+        assert_eq!(percent_hardened(0, 1, 2), Some(50));
+        assert_eq!(percent_hardened(0, 2, 2), None);
+        assert_eq!(percent_hardened(0, 0, 0), None);
     }
 
     #[test]

@@ -783,6 +783,7 @@ async fn fetch_contexts(
         .buffer_unordered(CONCURRENCY);
 
     let mut contexts: Vec<RepoContext> = Vec::new();
+    let mut failures: Vec<anyhow::Error> = Vec::new();
     while let Some(r) = stream.next().await {
         match r {
             Ok(c) => contexts.push(c),
@@ -790,9 +791,27 @@ async fn fetch_contexts(
                 if e.is::<InvalidConfigError>() {
                     return Err(e);
                 }
-                eprintln!("  {} {e}", "!".red());
+                failures.push(e);
             }
         }
+    }
+
+    // A repo we couldn't read is dropped from the audit with a warning. When
+    // that leaves nothing to audit, every check would skip and the report
+    // would read as a clean bill of health for a run that verified nothing —
+    // fail the run instead.
+    if contexts.is_empty() && !failures.is_empty() {
+        if total == 1 {
+            return Err(failures.remove(0));
+        }
+        let details: Vec<String> = failures.iter().map(|e| format!("{e:#}")).collect();
+        bail!(
+            "None of the {total} repositories could be audited:\n\n{}",
+            details.join("\n\n")
+        );
+    }
+    for e in &failures {
+        eprintln!("  {} {e}", "!".red());
     }
 
     contexts.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1051,12 +1070,12 @@ fn evaluate(check: &'static Check, ctx: &CheckContext<'_>, active_total: usize) 
         } else if let Some(pred) = check.applies_to_repo
             && repo_applicable == 0
         {
-            if pred as usize == crate::checks::public_only as usize
+            if pred as usize == crate::checks::public_only as *const () as usize
                 && private_repos_filtered_out > 0
             {
                 // The public-only footer rendered elsewhere will surface this.
                 None
-            } else if pred as usize == crate::checks::public_only as usize {
+            } else if pred as usize == crate::checks::public_only as *const () as usize {
                 Some(
                     "No public repositories in scope — this check only applies to public repositories.",
                 )
@@ -1136,16 +1155,17 @@ pub fn render_posture_panel(results: &[CheckResult]) {
         .iter()
         .filter(|r| r.status == Status::Skipped)
         .count();
-    let pct = if total == 0 {
-        100
-    } else {
-        ((passed + skipped) * 100) / total
-    };
+    // `None` when no check produced a verdict — there is no posture to score.
+    let hardened = crate::support::report::percent_hardened(passed, skipped, total);
+    let pct = hardened.unwrap_or(0) as usize;
 
     panel::top_section("Security posture");
     panel::blank();
 
-    let label = format!("{pct}% hardened");
+    let label = match hardened {
+        Some(pct) => format!("{pct}% hardened"),
+        None => crate::support::report::NOTHING_EVALUATED.to_string(),
+    };
     let line = panel::Line::new().space(3).styled(&label, panel::text_bold);
     panel::row(line);
 

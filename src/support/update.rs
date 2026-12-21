@@ -56,8 +56,8 @@ fn fetch_latest_from_github() -> Option<String> {
         builder.auth_token(&token);
     }
     let updater = builder.build().ok()?;
-    let release = updater.get_latest_release().ok()?;
-    Some(release.version)
+    let releases = updater.get_latest_release().ok()?;
+    Some(releases.latest()?.version().to_string())
 }
 
 /// Best-effort lookup of the latest released version. Uses a daily on-disk
@@ -148,7 +148,7 @@ pub fn run_self_update() -> SelfUpdateOutcome {
         Err(e) => return SelfUpdateOutcome::Failed(e.to_string()),
     };
     write_cache(status.version());
-    if status.updated() {
+    if status.is_updated() {
         SelfUpdateOutcome::Updated(status.version().to_string())
     } else {
         SelfUpdateOutcome::UpToDate
